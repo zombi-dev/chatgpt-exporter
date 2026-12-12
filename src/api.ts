@@ -853,6 +853,7 @@ export async function fetchConversation(chatId: string): Promise<ApiConversation
 
 export async function fetchProjects(): Promise<ApiProjectInfo[]> {
     let cursor: number | null = null
+    const seen = new Set<number>()
     const allItems: ApiGizmo[] = []
     while (true) {
         const url = projectsApi(cursor)
@@ -860,15 +861,14 @@ export async function fetchProjects(): Promise<ApiProjectInfo[]> {
         cursor = nextCursor
         allItems.push(...items)
         if (nextCursor === null) break
+        if (seen.has(nextCursor)) throw new Error('Repeated project list cursor')
+        seen.add(nextCursor)
     }
 
     return allItems.map(gizmo => (gizmo.gizmo.gizmo))
 }
 
-async function fetchConversations(offset = 0, limit = 20, project: string | null = null): Promise<ApiConversations> {
-    if (project) {
-        return fetchProjectConversations(project, offset, limit)
-    }
+async function fetchConversations(offset = 0, limit = 20): Promise<ApiConversations> {
     const url = conversationsApi(offset, limit)
     return fetchApi(url)
 }
@@ -893,54 +893,55 @@ async function fetchProjectConversations(project: string, cursor: string | numbe
  */
 export async function fetchConversationsPage(
     project: string | null,
-    offset: number,
+    cursor: number | string,
     limit: number,
 ): Promise<ApiConversations> {
-    return fetchConversations(offset, limit, project)
+    if (project !== null) return fetchProjectConversations(project, cursor, Math.min(limit, 50))
+    return fetchConversations(Number(cursor), limit)
 }
 
-export async function fetchAllConversations(project: string | null = null, maxConversations = 1000, onBatch?: (batch: ApiConversationItem[]) => void, onHasMore?: (hasMore: boolean) => void, onError?: (error: unknown) => void): Promise<ApiConversationItem[]> {
+/** The next page is an opaque cursor for projects, and an offset for the main list. */
+export function nextConversationPage(project: string | null, page: ApiConversations): number | string | null {
+    if (!page.items?.length) return null
+    if (project !== null) return page.cursor ?? null
+    if (page.total === null && page.cursor == null) return null
+    const next = page.offset + page.items.length
+    return page.total !== null && next >= page.total ? null : next
+}
+
+export async function fetchAllConversations(project: string | null = null, maxConversations = 1000, onBatch?: (batch: ApiConversationItem[]) => void, onHasMore?: (hasMore: boolean, next: number | string | null) => void, onError?: (error: unknown) => void): Promise<ApiConversationItem[]> {
     const conversations: ApiConversationItem[] = []
-    const limit = project === null ? 100 : 50 // gizmos api uses a smaller limit
-    let offset = 0
-    let cursor: string | number = 0 // project conversations use alphanumeric cursors
-    while (true) {
+    const ids = new Set<string>()
+    const seen = new Set<number | string>()
+    let cursor: number | string | null = 0
+    while (cursor !== null && conversations.length < maxConversations) {
         try {
-            const result: ApiConversations = project === null
-                ? await fetchConversations(offset, limit)
-                : await fetchProjectConversations(project, cursor, limit)
-            if (!result.items) {
-                // Handle potential API errors or empty responses
-                console.warn('fetchAllConversations received no items at offset:', offset)
-                break
-            }
-            conversations.push(...result.items)
-            if (result.items.length === 0) break
-            onBatch?.(result.items)
-            // Stop if the API signals no more pages (no total count and no next cursor)
-            if (result.total == null && result.cursor == null) break
-            // Stop if we've reached the total reported by the API OR the user-defined limit
-            if (result.total !== null && offset + limit >= result.total) break
-            if (conversations.length >= maxConversations) break
-            // Use the alphanumeric cursor for project conversations, fall back to numeric offset otherwise
-            if (result.cursor != null) {
-                cursor = result.cursor
-            }
-            else {
-                offset += limit
-            }
+            if (seen.has(cursor)) throw new Error('Repeated conversation list cursor')
+            seen.add(cursor)
+            const limit = Math.min(project === null ? 100 : 50, maxConversations - conversations.length)
+            const result = await fetchConversationsPage(project, cursor, limit)
+            if (!result.items) throw new Error('Missing conversation list items')
+            const batch = result.items.filter((item) => {
+                if (ids.has(item.id)) return false
+                ids.add(item.id)
+                return true
+            }).slice(0, maxConversations - conversations.length)
+            conversations.push(...batch)
+            if (batch.length) onBatch?.(batch)
+            // The main list uses the requested offset, even if an API response
+            // repeats its offset. Project lists use the returned opaque cursor.
+            cursor = nextConversationPage(project, { ...result, offset: typeof cursor === 'number' ? cursor : result.offset })
+            if (cursor !== null && seen.has(cursor)) throw new Error('Repeated conversation list cursor')
         }
         catch (error) {
             console.error('Error fetching conversations batch:', error)
             onError?.(error)
+            cursor = null
             break
         }
     }
-    // Ensure we don't return more than the requested limit if the last batch pushed us over
-    const result = conversations.slice(0, maxConversations)
-    // Let the caller know whether the fetch was cut off by the user limit vs the API having no more data
-    onHasMore?.(result.length >= maxConversations)
-    return result
+    onHasMore?.(cursor !== null, cursor)
+    return conversations
 }
 
 /**
@@ -964,19 +965,28 @@ export async function fetchHiddenProjectConversations(
     onBatch?: (batch: ApiConversationItem[]) => void,
 ): Promise<ApiConversationItem[]> {
     const found: ApiConversationItem[] = []
+    const ids = new Set<string>()
     for (const project of projects) {
+        const seen = new Set<number | string>()
         let cursor: string | number = 0
         let firstPage = true
         while (found.length < maxConversations) {
+            if (seen.has(cursor)) throw new Error('Repeated project conversation cursor')
+            seen.add(cursor)
             const page = await fetchProjectConversations(project.id, cursor, 50)
             const items = page.items ?? []
             const missing = items.filter(c => !inMainList(c.id))
             // Shown in the main list already
             if (firstPage && items.length > 0 && missing.length === 0) break
             firstPage = false
-            if (missing.length > 0) {
-                found.push(...missing)
-                onBatch?.(missing)
+            const batch = missing.filter((item) => {
+                if (ids.has(item.id)) return false
+                ids.add(item.id)
+                return true
+            }).slice(0, maxConversations - found.length)
+            if (batch.length) {
+                found.push(...batch)
+                onBatch?.(batch)
             }
             if (items.length === 0 || page.cursor == null) break
             cursor = page.cursor
@@ -1017,10 +1027,13 @@ export class RateLimitError extends Error {
     constructor(retryAfterHeader: string | null) {
         super('Too Many Requests (429)')
         this.name = 'RateLimitError'
-        const secs = retryAfterHeader != null ? Number.parseInt(retryAfterHeader, 10) : Number.NaN
-        this.retryAfterFromServer = Number.isFinite(secs) && secs > 0
-        // Default to 30 s if the header is missing or unparseable
-        this.retryAfterMs = this.retryAfterFromServer ? secs * 1000 : 30_000
+        const header = retryAfterHeader?.trim() ?? ''
+        const wait = /^\d+$/.test(header)
+            ? Number(header) * 1000
+            : /^[a-z]{3}, /i.test(header) ? Date.parse(header) - Date.now() : Number.NaN
+        this.retryAfterFromServer = Number.isFinite(wait) && wait > 0
+        // Default to 30 s if the header is missing, expired or unparseable
+        this.retryAfterMs = this.retryAfterFromServer ? wait : 30_000
     }
 }
 

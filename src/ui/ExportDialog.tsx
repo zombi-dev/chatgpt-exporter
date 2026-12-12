@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { ChangeEvent } from 'preact/compat'
 import i18n, { useTranslation } from '../i18n'
-import { RateLimitError, archiveConversation, deleteConversation, fetchAllConversations, fetchConversation, fetchConversationsPage, fetchHiddenProjectConversations, fetchProjects, probeApi, withImageAssets } from '../api'
+import { RateLimitError, archiveConversation, deleteConversation, fetchAllConversations, fetchConversation, fetchConversationsPage, fetchHiddenProjectConversations, fetchProjects, nextConversationPage, probeApi, withImageAssets } from '../api'
 import { EXPORT_OPERATION_BATCH, KEY_EXPORT_TO_FOLDER } from '../constants'
 import { exportAllToHtml } from '../exporter/html'
 import { exportAllToJson, exportAllToOfficialJson, exportAllToTavern } from '../exporter/json'
@@ -42,12 +42,14 @@ const conversationCache = new Map<string, { updateTime: ApiConversationItem['upd
  * dialog reopens and then refreshed from the head. Project lists are not
  * cached: they page by cursor, so the head refresh does not apply as is.
  */
-let listCache: { limit: number, items: ApiConversationItem[], hasMore: boolean, total: number | null } | null = null
+let listCache: { limit: number, items: ApiConversationItem[], hasMore: boolean, total: number | null, next: number | string | null } | null = null
 
 function dropFromListCache(removed: ApiConversationItem[]) {
     if (!listCache) return
     const ids = new Set(removed.map(c => c.id))
-    listCache = { ...listCache, items: listCache.items.filter(c => !ids.has(c.id)) }
+    const items = listCache.items.filter(c => !ids.has(c.id))
+    const next = typeof listCache.next === 'number' ? Math.max(0, listCache.next - (listCache.items.length - items.length)) : listCache.next
+    listCache = { ...listCache, items, next }
 }
 
 interface ExportReport {
@@ -509,6 +511,8 @@ const DialogContent: FC<DialogContentProps> = ({ format, onClose }) => {
     // "Load more" state
     const [hasMore, setHasMore] = useState(false)
     const [loadingMore, setLoadingMore] = useState(false)
+    const nextPageRef = useRef<number | string | null>(null)
+    const loadedPagesRef = useRef(new Set<number | string>())
     const [totalAvailable, setTotalAvailable] = useState<number | null>(null)
 
     const requestQueue = useMemo(() => new RequestQueue<ApiConversationWithId>(200, 1600), [])
@@ -908,6 +912,9 @@ const DialogContent: FC<DialogContentProps> = ({ format, onClose }) => {
         const alive = () => gen === fetchGenRef.current
         setSelected([])
         setHiddenConversations([])
+        setLoadingMore(false)
+        nextPageRef.current = null
+        loadedPagesRef.current.clear()
 
         // Runs once the main list is in, to know which chats it left out
         const loadHiddenProjectConversations = async (mainIds: Set<string>) => {
@@ -922,6 +929,7 @@ const DialogContent: FC<DialogContentProps> = ({ format, onClose }) => {
         if (cache) {
             setApiConversations(cache.items)
             setHasMore(cache.hasMore)
+            nextPageRef.current = cache.next
             setTotalAvailable(cache.total)
             setError('')
             setLoading(true)
@@ -940,14 +948,18 @@ const DialogContent: FC<DialogContentProps> = ({ format, onClose }) => {
                 .then(({ head, total }) => {
                     // Merge onto the latest cache: "Load more" may have appended while this ran
                     if (listCache) {
+                        const items = applyHead(head, listCache.items)
+                        const next = typeof listCache.next === 'number' ? listCache.next + items.length - listCache.items.length : listCache.next
                         listCache = {
                             ...listCache,
-                            items: applyHead(head, listCache.items),
+                            items,
+                            next,
                             total: listCache.total !== null ? total : null,
                         }
                     }
                     if (!alive() || !listCache) return
                     setApiConversations(prev => applyHead(head, prev))
+                    nextPageRef.current = listCache.next
                     setTotalAvailable(listCache.total)
                     // Selections made before the refresh landed must carry the new update_time
                     const byId = new Map(head.map(c => [c.id, c]))
@@ -963,14 +975,19 @@ const DialogContent: FC<DialogContentProps> = ({ format, onClose }) => {
         setError('')
         setLoading(true)
         let loadedHasMore = false
+        let loadedNext: number | string | null = null
         let loadFailed = false
         fetchAllConversations(
             selectedProjectId,
             exportAllLimit,
             (batch) => { if (alive()) setApiConversations(prev => [...prev, ...batch]) },
-            (hasMore) => {
+            (hasMore, next) => {
                 loadedHasMore = hasMore
-                if (alive()) setHasMore(hasMore)
+                loadedNext = next
+                if (alive()) {
+                    nextPageRef.current = next
+                    setHasMore(hasMore)
+                }
             },
             // The promise still resolves with the partial list, so report the error here.
             (error) => {
@@ -981,7 +998,7 @@ const DialogContent: FC<DialogContentProps> = ({ format, onClose }) => {
             .then(async (items) => {
                 // A list cut short by an error would hide its tail until reload
                 if (selectedProjectId === null && items.length > 0 && !loadFailed) {
-                    listCache = { limit: exportAllLimit, items, hasMore: loadedHasMore, total: null }
+                    listCache = { limit: exportAllLimit, items, hasMore: loadedHasMore, total: null, next: loadedNext }
                 }
                 if (selectedProjectId === null && !loadFailed && alive()) {
                     await loadHiddenProjectConversations(new Set(items.map(c => c.id)))
@@ -997,30 +1014,50 @@ const DialogContent: FC<DialogContentProps> = ({ format, onClose }) => {
 
     const loadMore = useCallback(async () => {
         if (loadingMore) return
+        const cursor = nextPageRef.current
+        if (cursor === null) return
+        const gen = fetchGenRef.current
+        const alive = () => gen === fetchGenRef.current
         setLoadingMore(true)
+        setError('')
         try {
-            const page = await fetchConversationsPage(selectedProjectId, apiConversations.length, EXPORT_OPERATION_BATCH)
-            setApiConversations(prev => [...prev, ...page.items])
+            const page = await fetchConversationsPage(selectedProjectId, cursor, EXPORT_OPERATION_BATCH)
+            if (!alive()) return
+            const next = nextConversationPage(selectedProjectId, { ...page, offset: typeof cursor === 'number' ? cursor : page.offset })
+            loadedPagesRef.current.add(cursor)
+            const repeated = next !== null && loadedPagesRef.current.has(next)
+            nextPageRef.current = repeated ? null : next
+            const more = nextPageRef.current !== null
+            const merge = (previous: ApiConversationItem[]) => {
+                const ids = new Set(previous.map(c => c.id))
+                return [...previous, ...page.items.filter((item) => {
+                    if (ids.has(item.id)) return false
+                    ids.add(item.id)
+                    return true
+                })]
+            }
+            setApiConversations(merge)
             if (page.total !== null) setTotalAvailable(page.total)
-            const more = page.items.length >= EXPORT_OPERATION_BATCH
-                && (page.total === null || apiConversations.length + page.items.length < page.total)
             setHasMore(more)
             if (selectedProjectId === null && listCache) {
                 listCache = {
                     ...listCache,
-                    items: [...listCache.items, ...page.items],
+                    items: merge(listCache.items),
                     hasMore: more,
+                    next: nextPageRef.current,
                     total: page.total ?? listCache.total,
                 }
             }
+            if (repeated) setError(describeListLoadError(new Error('Repeated conversation list cursor')))
         }
         catch (err) {
             console.error('loadMore error', err)
+            if (alive()) setError(describeListLoadError(err))
         }
         finally {
-            setLoadingMore(false)
+            if (alive()) setLoadingMore(false)
         }
-    }, [loadingMore, apiConversations.length, selectedProjectId])
+    }, [loadingMore, selectedProjectId])
 
     const totalBatches = Math.ceil(selected.length / EXPORT_OPERATION_BATCH) || 1
 
@@ -1123,7 +1160,7 @@ const DialogContent: FC<DialogContentProps> = ({ format, onClose }) => {
                             ? `${t('Loading')}...`
                             : totalAvailable !== null
                                 ? t('Load more conversations remaining', { n: EXPORT_OPERATION_BATCH, remaining: totalAvailable - apiConversations.length })
-                                : t('Load more conversations', { n: EXPORT_OPERATION_BATCH })}
+                                : t('Load more conversations', { n: selectedProjectId === null ? EXPORT_OPERATION_BATCH : 50 })}
                     </button>
                     {totalAvailable !== null && !loadingMore && (
                         <span className="ce-muted-count">

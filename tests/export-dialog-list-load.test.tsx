@@ -271,6 +271,97 @@ describe('export All conversation-list load', () => {
         expect(projectPages[1]).toContain('proj-pinned')
     })
 
+    it('resumes a project list with the server cursor and correct page size', async () => {
+        const first = Array.from({ length: 200 }, (_, i) => item(`p${i}`))
+        const projectPages = Array.from({ length: 4 }, (_, i) => json({
+            items: first.slice(i * 50, (i + 1) * 50),
+            cursor: `cursor-${i + 1}`,
+        }))
+        const fetchMock = stubApi({
+            list: [page([item('main')])],
+            projects: [project('proj-1', 'Project')],
+            projectList: [
+                json({ items: [item('main')], cursor: null }),
+                ...projectPages,
+                json({ items: [first[199], item('last')], cursor: null }),
+            ],
+        })
+        await openDialog()
+        await chooseProject('proj-1')
+        expect(conversationTitles()).toHaveLength(200)
+        await act(async () => button('Load 50 more').click())
+        await flush()
+        expect(conversationTitles()).toHaveLength(201)
+        expect(conversationTitles()).toContain('last')
+        const requests = fetchMock.mock.calls.map(([url]) => new URL(String(url), 'https://chatgpt.com'))
+            .filter(url => url.pathname.includes('/gizmos/proj-1/conversations'))
+        expect(requests.at(-1)?.searchParams.get('cursor')).toBe('cursor-4')
+        expect(requests.at(-1)?.searchParams.get('limit')).toBe('50')
+    })
+
+    it('reports a rate limit while loading more without discarding the loaded list', async () => {
+        const first = Array.from({ length: 100 }, (_, i) => item(`a${i}`))
+        const second = Array.from({ length: 100 }, (_, i) => item(`b${i}`))
+        stubApi({ list: [page(first, 300), page(second, 300), tooManyRequests('90')] })
+        await openDialog()
+        await act(async () => button('Load 100 more').click())
+        await flush()
+        expect(conversationTitles()).toHaveLength(200)
+        expect(listError()).toContain('90s')
+    })
+
+    it('does not apply a load-more response after switching projects', async () => {
+        const first = Array.from({ length: 100 }, (_, i) => item(`a${i}`))
+        const second = Array.from({ length: 100 }, (_, i) => item(`b${i}`))
+        const held = deferred()
+        stubApi({
+            list: [page(first, 300), page(second, 300), held.thunk],
+            projects: [project('proj-1', 'Project')],
+            projectList: [
+                json({ items: [first[0]], cursor: null }),
+                json({ items: [item('p1')], cursor: null }),
+            ],
+        })
+        await openDialog()
+        await act(async () => button('Load 100 more').click())
+        await flush()
+        await chooseProject('proj-1')
+        held.release(page([item('stale')], 300))
+        await flush()
+        expect(conversationTitles()).toEqual(['p1'])
+        expect(listError()).toBe('')
+    })
+
+    it('keeps hidden project rows unique when project pages overlap', async () => {
+        stubApi({
+            list: [page([])],
+            projectList: [
+                json({ items: [item('p1')], cursor: 'next' }),
+                json({ items: [item('p1'), item('p2')], cursor: null }),
+                json({ items: [item('p2'), item('p3')], cursor: null }),
+            ],
+            projects: [project('proj-1', 'First'), project('proj-2', 'Second')],
+        })
+        await openDialog()
+        expect(conversationTitles().sort()).toEqual(['p1', 'p2', 'p3'])
+    })
+
+    it('stops a repeating project cursor instead of making unbounded requests', async () => {
+        const fetchMock = stubApi({
+            list: [page([])],
+            projects: [project('proj-1', 'Project')],
+            projectList: [
+                json({ items: [item('p1')], cursor: 'loop' }),
+                json({ items: [item('p1')], cursor: 'loop' }),
+            ],
+        })
+        await openDialog()
+        expect(conversationTitles()).toEqual(['p1'])
+        expect(listError()).toContain('Repeated project conversation cursor')
+        const requests = fetchMock.mock.calls.filter(([url]) => String(url).includes('/gizmos/proj-1/conversations'))
+        expect(requests).toHaveLength(2)
+    })
+
     it('does not let a superseded load write over the current scope', async () => {
         const held = deferred()
         stubApi({

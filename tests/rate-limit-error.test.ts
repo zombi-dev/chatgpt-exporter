@@ -16,8 +16,20 @@ describe('rateLimitError', () => {
         expect(error.retryAfterFromServer).toBe(true)
     })
 
+    it('accepts an HTTP-date Retry-After value', () => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('Sat, 12 Dec 2026 19:00:00 GMT'))
+        try {
+            const error = new RateLimitError('Sat, 12 Dec 2026 19:01:30 GMT')
+            expect(error.retryAfterMs).toBe(90_000)
+            expect(error.retryAfterFromServer).toBe(true)
+        }
+        finally {
+            now.mockRestore()
+        }
+    })
+
     it('falls back to a fixed wait, and says that it did', () => {
-        for (const header of [null, '', 'soon', '0', '-5']) {
+        for (const header of [null, '', 'soon', '0', '-5', '90seconds', 'Sat, 01 Jan 2000 00:00:00 GMT']) {
             const error = new RateLimitError(header)
 
             expect(error.retryAfterMs).toBe(30_000)
