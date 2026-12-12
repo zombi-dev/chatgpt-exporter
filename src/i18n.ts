@@ -6,6 +6,7 @@ import es from './locales/es.json'
 import fr from './locales/fr.json'
 import id_ID from './locales/id.json'
 import ja_JP from './locales/jp.json'
+import ro from './locales/ro.json'
 import ru from './locales/ru.json'
 import tr_TR from './locales/tr.json'
 import zh_Hans from './locales/zh-Hans.json'
@@ -82,6 +83,12 @@ const ZH_Hant = {
     resource: zh_Hant,
 }
 
+const RO = {
+    name: 'Română',
+    code: 'ro',
+    resource: ro,
+}
+
 // English first, then the rest sorted by code
 export const LOCALES: Locale[] = [
     EN_US,
@@ -90,6 +97,7 @@ export const LOCALES: Locale[] = [
     FR,
     ID_ID,
     JA_JP,
+    RO,
     RU,
     TR_TR,
     ZH_Hans,
@@ -122,6 +130,8 @@ const LanguageMapping: Record<string, string> = {
     'ja': JA_JP.code,
     'ja-JP': JA_JP.code,
 
+    'ro': RO.code,
+    'ro-RO': RO.code,
     'ru': RU.code,
     'ru-RU': RU.code,
 
