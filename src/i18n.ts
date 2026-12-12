@@ -1,14 +1,23 @@
 import { useSyncExternalStore } from 'preact/compat'
 import { KEY_LANGUAGE, KEY_OAI_LOCALE } from './constants'
 import ar from './locales/ar.json'
+import cs from './locales/cs.json'
+import de from './locales/de.json'
 import en_US from './locales/en.json'
 import es from './locales/es.json'
 import fr from './locales/fr.json'
 import id_ID from './locales/id.json'
+import it from './locales/it.json'
 import ja_JP from './locales/jp.json'
+import ko from './locales/ko.json'
+import nl from './locales/nl.json'
+import pl from './locales/pl.json'
+import pt_br from './locales/pt-BR.json'
+import pt_pt from './locales/pt-PT.json'
 import ro from './locales/ro.json'
 import ru from './locales/ru.json'
 import tr_TR from './locales/tr.json'
+import uk from './locales/uk.json'
 import zh_Hans from './locales/zh-Hans.json'
 import zh_Hant from './locales/zh-Hant.json'
 import { ScriptStorage } from './utils/storage'
@@ -89,23 +98,90 @@ const RO = {
     resource: ro,
 }
 
+const DE = {
+    name: 'Deutsch',
+    code: 'de',
+    resource: de,
+}
+
+const IT = {
+    name: 'Italiano',
+    code: 'it',
+    resource: it,
+}
+
+const NL = {
+    name: 'Nederlands',
+    code: 'nl',
+    resource: nl,
+}
+
+const PT_BR = {
+    name: 'Português (Brasil)',
+    code: 'pt-BR',
+    resource: pt_br,
+}
+
+const PL = {
+    name: 'Polski',
+    code: 'pl',
+    resource: pl,
+}
+
+const UK = {
+    name: 'Українська',
+    code: 'uk',
+    resource: uk,
+}
+
+const CS = {
+    name: 'Čeština',
+    code: 'cs',
+    resource: cs,
+}
+
+const KO = {
+    name: '한국어',
+    code: 'ko',
+    resource: ko,
+}
+
+const PT_PT = {
+    name: 'Português (Portugal)',
+    code: 'pt-PT',
+    resource: pt_pt,
+}
+
 // English first, then the rest sorted by code
 export const LOCALES: Locale[] = [
     EN_US,
     AR,
+    CS,
+    DE,
     ES,
     FR,
     ID_ID,
+    IT,
     JA_JP,
+    KO,
+    NL,
+    PL,
+    PT_BR,
+    PT_PT,
     RO,
     RU,
     TR_TR,
+    UK,
     ZH_Hans,
     ZH_Hant,
 ]
 
 // choose language code from https://www.techonthenet.com/js/language_tags.php
 const LanguageMapping: Record<string, string> = {
+    'cs': CS.code,
+    'cs-CZ': CS.code,
+    'de': DE.code,
+    'de-DE': DE.code,
     'en': EN_US.code,
     'en-US': EN_US.code,
 
@@ -127,9 +203,21 @@ const LanguageMapping: Record<string, string> = {
     'id': ID_ID.code,
     'id-ID': ID_ID.code,
 
+    'it': IT.code,
+    'it-IT': IT.code,
     'ja': JA_JP.code,
     'ja-JP': JA_JP.code,
 
+    'ko': KO.code,
+    'ko-KR': KO.code,
+    'nl': NL.code,
+    'nl-NL': NL.code,
+    'nl-BE': NL.code,
+    'pl': PL.code,
+    'pl-PL': PL.code,
+    'pt': PT_BR.code,
+    'pt-BR': PT_BR.code,
+    'pt-PT': PT_PT.code,
     'ro': RO.code,
     'ro-RO': RO.code,
     'ru': RU.code,
@@ -138,6 +226,8 @@ const LanguageMapping: Record<string, string> = {
     'tr': TR_TR.code,
     'tr-TR': TR_TR.code,
 
+    'uk': UK.code,
+    'uk-UA': UK.code,
     'zh': ZH_Hans.code,
     'zh-CN': ZH_Hans.code,
     'zh-MO': ZH_Hans.code,
